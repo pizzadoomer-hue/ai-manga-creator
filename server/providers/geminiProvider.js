@@ -1,4 +1,6 @@
-const DEFAULT_MODEL = 'gemini-3.1-flash-image';
+import { IMAGE_PROVIDERS } from '../../shared/imageProviders.js';
+
+const DEFAULT_MODEL = IMAGE_PROVIDERS.gemini.model;
 const DEFAULT_TIMEOUT_MS = 120000;
 const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 

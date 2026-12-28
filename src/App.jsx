@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
+import { IMAGE_PROVIDERS, isImageProvider } from '../shared/imageProviders';
 import GenerationGallery, { CompositionPreview, isDisplayableImage } from './components/GenerationGallery';
 import DrawingCanvas, {
   arePersistedCanvasStatesEqual,
@@ -287,6 +288,7 @@ function normalizeExecutionOutputs(outputs, { provider = null, model = null } = 
 }
 
 export function createGenerationRecord({
+  provider = 'openai',
   prompt = '',
   outputCount = 1,
   selectedReferenceIds = [],
@@ -298,6 +300,7 @@ export function createGenerationRecord({
 
   return {
     id: generationId,
+    provider,
     createdAt: timestamp,
     updatedAt: timestamp,
     prompt: typeof prompt === 'string' ? prompt : '',
@@ -470,6 +473,26 @@ function App() {
   const [activeWorkspace, setActiveWorkspace] = useState(WORKSPACE_REFERENCES);
   const [generationPrompt, setGenerationPrompt] = useState('');
   const [generationOutputCount, setGenerationOutputCount] = useState(GENERATION_OUTPUT_OPTIONS[0]);
+
+  const [providerChoice, setProviderChoice] = useState(null);
+  const [configuredProviders, setConfiguredProviders] = useState(null);
+  const provider = providerChoice ?? configuredProviders?.[0] ?? 'openai';
+  const providerInfo = IMAGE_PROVIDERS[provider];
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/health', { signal: controller.signal, cache: 'no-store' })
+      .then((response) => response.ok ? response.json() : null)
+      .then((health) => {
+        if (!controller.signal.aborted && Array.isArray(health?.providers)) {
+          setConfiguredProviders(health.providers.filter(isImageProvider));
+        }
+      })
+      .catch(() => {
+        // Keep the editor usable offline. Generate reports connection errors.
+      });
+    return () => controller.abort();
+  }, []);
 
   const currentProject = useMemo(
     () => projects.find((project) => project.id === currentProjectId) ?? null,
@@ -1010,6 +1033,7 @@ function App() {
   const createGenerationFromCurrentContext = useCallback(
     ({ prompt = '', outputCount = 1 } = {}) => {
       const record = createGenerationRecord({
+        provider,
         prompt,
         outputCount,
         selectedReferenceIds,
@@ -1019,7 +1043,7 @@ function App() {
       updateGenerations((items) => [...items, record]);
       return record;
     },
-    [compositionState, selectedReferenceIds, selectedReferencesForGeneration, updateGenerations]
+    [compositionState, selectedReferenceIds, selectedReferencesForGeneration, updateGenerations, provider]
   );
 
   const runGeneration = async (record) => {
@@ -1029,7 +1053,7 @@ function App() {
     ));
     const result = await executeGeneration({
       generationId: id,
-      generation: { id, prompt, outputCount, selectedReferenceIds, referenceSnapshots, compositionSnapshot },
+      generation: { id, provider: record.provider, prompt, outputCount, selectedReferenceIds, referenceSnapshots, compositionSnapshot },
     });
     const outputs = normalizeExecutionOutputs(result.outputs, result)
       .filter((output) => output.status === 'completed' && isDisplayableImage(output.imageDataUrl));
@@ -1039,6 +1063,7 @@ function App() {
       item.id === id ? {
         ...item,
         status: completed ? 'completed' : 'failed',
+        model: result.model ?? null,
         errorCode: completed ? null : result.code || 'PROVIDER_INVALID_RESPONSE',
         outputs,
         updatedAt,
@@ -1059,6 +1084,7 @@ function App() {
     const createdAt = new Date().toISOString();
     const record = {
       ...previous,
+      model: null,
       id: `generation-${createId()}`,
       createdAt,
       updatedAt: createdAt,
@@ -2451,6 +2477,25 @@ function App() {
                   </dl>
                 </article>
                 <article className="generation-settings-panel" aria-label="Generation settings">
+                  <label className="reference-card-label" htmlFor="image-provider">
+                    Image provider
+                  </label>
+                  <select
+                    id="image-provider"
+                    className="reference-name-input"
+                    value={provider}
+                    aria-describedby="provider-status"
+                    onChange={(event) => setProviderChoice(event.target.value)}
+                  >
+                    {Object.entries(IMAGE_PROVIDERS).map(([id, info]) => (
+                      <option key={id} value={id}>{info.label} · {info.model}</option>
+                    ))}
+                  </select>
+                  <p id="provider-status" className="generation-history-meta" aria-live="polite">
+                    {configuredProviders && !configuredProviders.includes(provider)
+                      ? `Set ${providerInfo.keyName} on the server and restart the API, or choose another provider.`
+                      : `Generate sends your inputs to ${providerInfo.label}. API charges may apply.`}
+                  </p>
                   <label className="reference-card-label" htmlFor="generation-prompt">
                     Prompt
                   </label>

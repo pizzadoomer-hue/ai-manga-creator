@@ -19,7 +19,8 @@
   "scripts": {
     "start": "BROWSER=none WDS_SOCKET_PORT=0 vite --port 3000",
     "start:api": "node server/index.js",
-    "check:gemini": "node scripts/check-gemini.js",
+    "check:openai": "node scripts/check-provider.js openai",
+    "check:gemini": "node scripts/check-provider.js gemini",
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest"

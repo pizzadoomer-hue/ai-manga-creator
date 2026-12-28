@@ -1,15 +1,20 @@
+import { IMAGE_PROVIDERS } from '../../shared/imageProviders';
 import { useEffect, useRef, useState } from 'react';
 import { drawCanvasAction } from './DrawingCanvas';
 import './GenerationGallery.css';
 
 const errors = {
-  PROVIDER_NOT_CONFIGURED: 'Gemini is not connected. Set GEMINI_API_KEY on the server and restart the API.',
-  PROVIDER_AUTH_FAILED: 'Gemini rejected the API key. Check the key and its model permissions.',
-  PROVIDER_RATE_LIMITED: 'Gemini reached a rate or quota limit. Check your quota or wait before retrying.',
-  PROVIDER_TIMEOUT: 'Gemini timed out. Check usage before retrying, as the first request may still be billed.',
-  PROVIDER_UNAVAILABLE: 'Gemini is temporarily unavailable. Try again later.',
-  PROVIDER_INVALID_REQUEST: 'Gemini rejected the request. Check the reference formats, model access and prompt.',
-  PROVIDER_INVALID_RESPONSE: 'Gemini returned no usable image. Try revising the prompt or references.',
+  PROVIDER_AUTH_FAILED: 'The provider rejected the API key. Check the key and its model permissions.',
+  PROVIDER_RATE_LIMITED: 'The provider reached a rate or quota limit. Check your quota or wait before retrying.',
+  PROVIDER_QUOTA: 'Check the API credit balance and spending limits before retrying.',
+  PROVIDER_MODERATION: 'The provider declined this request. Review the prompt and reference images.',
+  PROVIDER_TIMEOUT: 'The request timed out. Check usage before retrying, as it may still be billed.',
+  PROVIDER_UNAVAILABLE: 'The provider is temporarily unavailable. Try again later.',
+  PROVIDER_INVALID_REQUEST: 'Check the reference formats, model access and prompt.',
+  PROVIDER_INVALID_RESPONSE: 'The provider returned no usable image. Try revising the prompt or references.',
+  TOO_MANY_IMAGES: 'OpenAI accepts up to 16 images including the composition sketch. Select fewer references.',
+  UNSUPPORTED_REFERENCE: 'Check that your reference images are PNG, JPEG or WebP files.',
+  EMPTY_PROMPT: 'Add a prompt, reference image or sketch before generating.',
   INVALID_GENERATION_REQUEST: 'The request is incomplete. Check your inputs and generate again.',
   PAYLOAD_TOO_LARGE: 'The request is too large. Select fewer references or use smaller images.',
   EXECUTION_UNAVAILABLE: 'Cannot reach the generation server. Check your connection and start the API.',
@@ -127,11 +132,18 @@ function HistoryEntry({ generation, number, onRegenerate, onUseReference, busy }
   const images = outputs.filter((item) => item.status === 'completed' && isDisplayableImage(item.imageDataUrl));
   const failed = status === 'failed' || (!working && !images.length);
   const date = new Date(createdAt);
+  const provider = IMAGE_PROVIDERS[generation.provider];
+  const message = errorCode === 'PROVIDER_NOT_CONFIGURED'
+    ? `Set ${provider.keyName} on the server and restart the API before retrying.`
+    : Object.hasOwn(errors, errorCode) ? errors[errorCode] : 'Generation failed. Check the server and try again.';
 
   return (
     <article className="generation-history-card">
       <div className="gallery-row">
         <strong>Generation {number}</strong>
+        <span className="generation-history-meta">
+          {provider.label}{generation.model ? ` · ${generation.model}` : ''}
+        </span>
         <time dateTime={createdAt}>{Number.isNaN(date.getTime()) ? '' : date.toLocaleString()}</time>
         {!working && (
           <button type="button" className="tool-button" disabled={busy}
@@ -153,7 +165,7 @@ function HistoryEntry({ generation, number, onRegenerate, onUseReference, busy }
       </div>
       {failed && (
         <p className="gallery-error" role="alert">
-          {Object.hasOwn(errors, errorCode) ? errors[errorCode] : 'Generation failed. Check the server and try again.'}
+          {message}
         </p>
       )}
       {images.length > 0 && (
@@ -177,7 +189,7 @@ export default function GenerationGallery({ generations, ...actions }) {
       ) : (
         <>
           <p className="generation-history-meta">
-            Retry and Regenerate send the original inputs again and may incur a charge.
+            Retry and Regenerate use the original provider and inputs. API charges may apply.
           </p>
           <div className="generation-history-list">
             {[...generations].reverse().map((generation, index) => (

@@ -1,33 +1,21 @@
 import { createGeminiProvider } from './geminiProvider.js';
+import { createOpenAIProvider } from './openaiProvider.js';
 
-function toConfiguredProviderName(value) {
-  if (typeof value !== 'string') {
-    return '';
-  }
+function getKey(name) {
+  if (name === 'openai') return process.env.OPENAI_API_KEY?.trim();
+  if (name === 'gemini') return process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
+}
 
-  return value.trim();
+export function getConfiguredProviderNames() {
+  return ['openai', 'gemini'].filter((name) => getKey(name));
 }
 
 export function getConfiguredProviderName() {
-  const geminiApiKey = toConfiguredProviderName(process.env.GEMINI_API_KEY)
-    || toConfiguredProviderName(process.env.GOOGLE_API_KEY);
-
-  if (geminiApiKey) {
-    return 'gemini';
-  }
-
-  return '';
+  return getConfiguredProviderNames()[0] ?? '';
 }
 
-export function getConfiguredProvider() {
-  const geminiApiKey = toConfiguredProviderName(process.env.GEMINI_API_KEY)
-    || toConfiguredProviderName(process.env.GOOGLE_API_KEY);
-
-  if (!geminiApiKey) {
-    return null;
-  }
-
-  return createGeminiProvider({
-    apiKey: geminiApiKey,
-  });
+export function getConfiguredProvider(name = getConfiguredProviderName()) {
+  const apiKey = getKey(name);
+  if (!apiKey) return null;
+  return name === 'openai' ? createOpenAIProvider({ apiKey }) : createGeminiProvider({ apiKey });
 }

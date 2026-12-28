@@ -1,17 +1,23 @@
 // Explicit, opt-in live check. Never run from the ordinary test suite.
 import { PNG } from 'pngjs';
 import { handleGenerationExecuteRoute } from '../server/routes/generations.js';
-import { getConfiguredProviderName } from '../server/providers/providerRegistry.js';
+import { getConfiguredProvider } from '../server/providers/providerRegistry.js';
+import { IMAGE_PROVIDERS, isImageProvider } from '../shared/imageProviders.js';
 
-if (!getConfiguredProviderName()) {
-  console.error('Set GEMINI_API_KEY on the server before running this check.');
+const provider = process.argv[2];
+if (!isImageProvider(provider)) {
+  console.error('Choose openai or gemini.');
+  process.exitCode = 1;
+} else if (!getConfiguredProvider(provider)) {
+  console.error(`Set ${IMAGE_PROVIDERS[provider].keyName} on the server before running this check.`);
   process.exitCode = 1;
 } else if (!process.argv.includes('--live')) {
-  console.error('This sends one potentially billable image request. Run npm run check:gemini -- --live to continue.');
+  console.error(`One billable request possible. Run npm run check:${provider} -- --live to continue.`);
   process.exitCode = 1;
 } else {
   const generation = {
-    id: 'check-gemini',
+    id: `check-${provider}`,
+    provider,
     prompt: 'Draw a small blue glass sphere on a table with a soft shadow in a simple ink illustration.',
     outputCount: 1,
     selectedReferenceIds: [],

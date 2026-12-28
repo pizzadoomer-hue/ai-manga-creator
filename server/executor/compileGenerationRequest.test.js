@@ -1,5 +1,5 @@
 import { PNG } from 'pngjs';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { compileGenerationRequest } from './compileGenerationRequest.js';
 import { executeGenerationRequest } from './generationExecutor.js';
 
@@ -168,12 +168,9 @@ describe('compileGenerationRequest', () => {
   });
 
   test('no-provider execution remains unchanged', async () => {
-    const originalGeminiApiKey = process.env.GEMINI_API_KEY;
-    const originalGoogleApiKey = process.env.GOOGLE_API_KEY;
-
-    delete process.env.GEMINI_API_KEY;
-    delete process.env.GOOGLE_API_KEY;
-
+    vi.stubEnv('OPENAI_API_KEY', '');
+    vi.stubEnv('GEMINI_API_KEY', '');
+    vi.stubEnv('GOOGLE_API_KEY', '');
     const generation = createSampleGeneration();
 
     try {
@@ -186,17 +183,7 @@ describe('compileGenerationRequest', () => {
       expect(result.code).toBe('PROVIDER_NOT_CONFIGURED');
       expect(result.outputs).toEqual([]);
     } finally {
-      if (typeof originalGeminiApiKey === 'undefined') {
-        delete process.env.GEMINI_API_KEY;
-      } else {
-        process.env.GEMINI_API_KEY = originalGeminiApiKey;
-      }
-
-      if (typeof originalGoogleApiKey === 'undefined') {
-        delete process.env.GOOGLE_API_KEY;
-      } else {
-        process.env.GOOGLE_API_KEY = originalGoogleApiKey;
-      }
+      vi.unstubAllEnvs();
     }
   });
 });

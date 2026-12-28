@@ -1,3 +1,4 @@
+import { isImageProvider } from '../../shared/imageProviders.js';
 import { executeGenerationRequest } from '../executor/generationExecutor.js';
 
 function isPlainObject(value) {
@@ -27,8 +28,13 @@ function validateGenerationRequestShape(generationRequest) {
     issues.push('generation.prompt must be a string.');
   }
 
-  if (!Number.isFinite(generationRequest.outputCount) || generationRequest.outputCount < 1) {
-    issues.push('generation.outputCount must be a positive number.');
+  if (generationRequest.provider !== undefined && !isImageProvider(generationRequest.provider)) {
+    issues.push('Choose OpenAI or Gemini.');
+  }
+
+  if (!Number.isInteger(generationRequest.outputCount)
+      || generationRequest.outputCount < 1 || generationRequest.outputCount > 8) {
+    issues.push('generation.outputCount must be an integer from 1 to 8.');
   }
 
   if (!Array.isArray(generationRequest.selectedReferenceIds)) {

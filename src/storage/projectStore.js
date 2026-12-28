@@ -1,3 +1,4 @@
+import { isImageProvider } from '../../shared/imageProviders';
 const STORAGE_DB_NAME = 'codespaces-react-projects';
 const STORAGE_DB_VERSION = 1;
 const STORAGE_STORE_NAME = 'state';
@@ -227,6 +228,8 @@ function sanitizeGenerationRecord(generation) {
     return null;
   }
 
+  // Unlabelled history predates OpenAI. Keep those retries on Gemini.
+  const provider = generation.provider ?? generation.outputs?.[0]?.provider;
   const compositionSnapshot = sanitizeCompositionState(generation.compositionSnapshot) ?? {
     width: 1920,
     height: 1080,
@@ -241,6 +244,8 @@ function sanitizeGenerationRecord(generation) {
 
   return {
     id: generation.id,
+    provider: isImageProvider(provider) ? provider : 'gemini',
+    model: toStringValue(generation.model ?? generation.outputs?.[0]?.model, ''),
     createdAt: toStringValue(generation.createdAt, new Date().toISOString()),
     updatedAt: toStringValue(generation.updatedAt, new Date().toISOString()),
     prompt: toStringValue(generation.prompt, ''),
