@@ -1,70 +1,36 @@
-# GitHub Codespaces ♥️ React
+# AI Manga Creator
 
-Welcome to your shiny new Codespace running React! We've got everything fired up and running for you to explore React.
+A browser editor for creating illustrated panels from reference images, written instructions and a composition sketch. React and Vite run the editor. A separate Node server sends each generation request to the selected provider.
 
-You've got a blank canvas to work on from a git perspective as well. There's a single initial commit with the what you're seeing right now - where you go from here is up to you!
+## Start in a private development environment
 
-Everything you do here is contained within this one codespace. There is no repository on GitHub yet. If and when you’re ready you can click "Publish Branch" and we’ll create your repository and push up your project. If you were just exploring then and have no further need for this code then you can simply delete your codespace and it's gone forever.
+Use Node.js 22.12+ or 24 and run `npm ci`. In GitHub Codespaces, keep the forwarded ports private. The API has no user authentication or spending limits.
 
-This project was bootstrapped for you with [Vite](https://vitejs.dev/).
+| Provider | Server secret | Image model |
+| --- | --- | --- |
+| OpenAI (primary) | `OPENAI_API_KEY` | `gpt-image-2.6-flare` |
+| Gemini (alternative) | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `gemini-3.1-flash-image` |
 
-## Available Scripts
+1. For live generation, set a server environment variable or [Codespaces secret](https://github.com/settings/codespaces) for this repository. Only one key is needed. Create an [OpenAI API key](https://platform.openai.com/api-keys) in an API project with billing and model access. API use is billed separately from ChatGPT. Keep secrets out of the repository, prompts and browser variables. Restart the codespace or API process after changing secrets.
+2. Run `npm run start:api` in one terminal. The default API port is 8787.
+3. Run `npm start` in another terminal. Open port 3000 in your browser. Vite forwards requests under `/api` to the server.
+4. Open `/api/health` on the editor's origin to check the connection. The `providers` list shows which keys are present. It does not check billing or model permissions.
 
-In the project directory, you can run:
+The editor works without a key. OpenAI is selected by default when both keys are present. With only a Gemini key, Gemini is preselected. Use **Generation → Image provider** to choose. Generate, Retry and Regenerate may incur API charges. A failed request never switches providers or triggers an automatic retry.
 
-### `npm start`
+OpenAI uses the Image API for text prompts and image edits for selected references or sketches. The editor sends up to 16 PNG, JPEG or WebP inputs including the sketch, with a 10 MB limit on the combined request to the local API. OpenAI requests medium-quality 1536 × 864 PNGs to match the 16:9 composition. The output count determines how many images OpenAI is asked to generate in a single request. Gemini treats the count as a preference. Start with one output.
 
-We've already run this for you in the `Codespaces: server` terminal window below. If you need to stop the server for any reason you can just run `npm start` again to bring it back online.
+## Create and reuse a panel
 
-Runs the app in the development mode.\
-Open [http://localhost:3000/](http://localhost:3000/) in the built-in Simple Browser (`Cmd/Ctrl + Shift + P > Simple Browser: Show`) to view your running application.
+1. Open a project. In **References**, upload images and select **Use in generation** for the ones you want. Add instructions to explain which details matter.
+2. Draw the layout in **Composition**. Check the preview in **Generation**, enter a prompt and choose **Generate**.
+3. Click a thumbnail to open the full-screen preview. Press Escape or select **Close** to return. **Download** saves the original image.
+4. **Use as reference** adds the image to Unfiled and selects it for the next generation. **Regenerate** and **Retry** reuse the original provider and saved inputs, even after changing the selector. Earlier unlabelled entries belong to Gemini. To use edited inputs, select **Generate** instead.
 
-The page will reload automatically when you make changes.\
-You may also see any lint errors in the console.
+Projects and images live in this browser's IndexedDB for the current site. Download important images before clearing storage or changing environments. Switching projects in one tab is supported. Keep that tab open during generation. Reloading interrupts the connection and the app never automatically resubmits a paid request.
 
-### `npm test`
+## Verification
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
-
-### `npm run build`
-
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
-
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
-
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
-
-## Learn More
-
-You can learn more in the [Vite documentation](https://vitejs.dev/guide/).
-
-To learn Vitest, a Vite-native testing framework, go to [Vitest documentation](https://vitest.dev/guide/)
-
-To learn React, check out the [React documentation](https://reactjs.org/).
-
-### Code Splitting
-
-This section has moved here: [https://sambitsahoo.com/blog/vite-code-splitting-that-works.html](https://sambitsahoo.com/blog/vite-code-splitting-that-works.html)
-
-### Analyzing the Bundle Size
-
-This section has moved here: [https://github.com/btd/rollup-plugin-visualizer#rollup-plugin-visualizer](https://github.com/btd/rollup-plugin-visualizer#rollup-plugin-visualizer)
-
-### Making a Progressive Web App
-
-This section has moved here: [https://dev.to/hamdankhan364/simplifying-progressive-web-app-pwa-development-with-vite-a-beginners-guide-38cf](https://dev.to/hamdankhan364/simplifying-progressive-web-app-pwa-development-with-vite-a-beginners-guide-38cf)
-
-### Advanced Configuration
-
-This section has moved here: [https://vitejs.dev/guide/build.html#advanced-base-options](https://vitejs.dev/guide/build.html#advanced-base-options)
-
-### Deployment
-
-This section has moved here: [https://vitejs.dev/guide/build.html](https://vitejs.dev/guide/build.html)
-
-### Troubleshooting
-
-This section has moved here: [https://vitejs.dev/guide/troubleshooting.html](https://vitejs.dev/guide/troubleshooting.html)
+- `npm test -- --run` runs the automated suite with simulated provider responses.
+- `npm run build` creates the production frontend in `dist/`. The frontend still needs a server routing `/api` to the Node API.
+- For an optional live check, run `npm run check:openai -- --live` or `npm run check:gemini -- --live`. This sends one potentially billable request using a built-in test sketch and prompt. It verifies that the response decodes as a PNG and prints its dimensions. It does not read projects or store the generated image.

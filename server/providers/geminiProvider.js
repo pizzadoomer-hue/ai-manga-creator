@@ -1,5 +1,7 @@
-const DEFAULT_MODEL = 'gemini-3.1-flash-image';
-const DEFAULT_TIMEOUT_MS = 45000;
+import { IMAGE_PROVIDERS } from '../../shared/imageProviders.js';
+
+const DEFAULT_MODEL = IMAGE_PROVIDERS.gemini.model;
+const DEFAULT_TIMEOUT_MS = 120000;
 const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 
 function toStringValue(value, fallback = '') {
@@ -194,6 +196,7 @@ export function buildGeminiInteractionRequest(providerRequest) {
     input,
     response_format: {
       type: 'image',
+      mime_type: 'image/png',
     },
   };
 }
@@ -209,11 +212,10 @@ function toImageDataUrl(mimeType, data) {
 }
 
 function extractModelOutputSteps(responsePayload) {
-  if (!Array.isArray(responsePayload?.output)) {
-    return [];
-  }
-
-  return responsePayload.output.filter((step) => step && step.type === 'model_output');
+  // The REST API returns steps. Keep support for older output envelopes.
+  const steps = responsePayload?.steps ?? responsePayload?.output;
+  if (!Array.isArray(steps)) return [];
+  return steps.filter((step) => step && step.type === 'model_output');
 }
 
 function extractImageBlocks(responsePayload) {
@@ -226,6 +228,8 @@ function extractImageBlocks(responsePayload) {
       data: directImageData,
     });
   }
+
+  if (extracted.length) return extracted;
 
   const modelOutputSteps = extractModelOutputSteps(responsePayload);
   for (const step of modelOutputSteps) {
@@ -248,6 +252,8 @@ function extractImageBlocks(responsePayload) {
     }
   }
 
+  if (extracted.length) return extracted;
+
   const candidateList = Array.isArray(responsePayload?.candidates) ? responsePayload.candidates : [];
   for (const candidate of candidateList) {
     const parts = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
@@ -268,7 +274,9 @@ function extractImageBlocks(responsePayload) {
 }
 
 function normalizeGeminiSuccessResponse({ responsePayload, providerId, model }) {
-  const images = extractImageBlocks(responsePayload);
+  const images = extractImageBlocks(responsePayload).filter(({ mimeType }) =>
+    /^image\/(png|jpeg|webp)$/i.test(mimeType)
+  );
 
   if (images.length < 1) {
     return {
@@ -316,8 +324,8 @@ function errorCodeFromStatus(status) {
   return 'PROVIDER_EXECUTION_FAILED';
 }
 
-function sanitizeErrorMessage(message, fallback) {
-  const text = normalizeWhitespace(message);
+function sanitizeErrorMessage(message, fallback, apiKey) {
+  const text = normalizeWhitespace(message).replaceAll(apiKey, '[redacted]');
   return text || fallback;
 }
 
@@ -371,6 +379,7 @@ export function createGeminiProvider({
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'Api-Revision': '2026-05-20',
             'x-goog-api-key': resolvedApiKey,
           },
           body: JSON.stringify(requestBody),
@@ -380,14 +389,19 @@ export function createGeminiProvider({
         if (!response.ok) {
           const payload = await parseJsonSafely(response);
           const providerMessage = payload?.error?.message ?? payload?.message ?? '';
+          const details = payload?.error?.details;
+          const invalidKey = Array.isArray(details) && details.some((detail) => detail?.reason === 'API_KEY_INVALID');
 
           return {
             success: false,
-            code: errorCodeFromStatus(response.status),
+            code: invalidKey
+              ? 'PROVIDER_AUTH_FAILED'
+              : errorCodeFromStatus(response.status),
             outputs: [],
             error: sanitizeErrorMessage(
               providerMessage,
-              `Gemini request failed with status ${response.status}.`
+              `Gemini request failed with status ${response.status}.`,
+              resolvedApiKey
             ),
           };
         }
@@ -412,7 +426,7 @@ export function createGeminiProvider({
           success: false,
           code: 'PROVIDER_EXECUTION_FAILED',
           outputs: [],
-          error: sanitizeErrorMessage(error?.message, 'Gemini request failed unexpectedly.'),
+          error: sanitizeErrorMessage(error?.message, 'Gemini request failed unexpectedly.', resolvedApiKey),
         };
       } finally {
         clearTimeout(timeoutHandle);

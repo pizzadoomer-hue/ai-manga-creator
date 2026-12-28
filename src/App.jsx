@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
+import { IMAGE_PROVIDERS, isImageProvider } from '../shared/imageProviders';
+import GenerationGallery, { CompositionPreview, isDisplayableImage } from './components/GenerationGallery';
 import DrawingCanvas, {
   arePersistedCanvasStatesEqual,
   LOGICAL_CANVAS_HEIGHT,
@@ -113,19 +115,6 @@ function formatProjectTimestamp(value) {
     month: 'short',
     day: 'numeric',
   });
-}
-
-function formatGenerationTimestamp(value) {
-  if (!value) {
-    return 'Unknown';
-  }
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return 'Unknown';
-  }
-
-  return date.toLocaleString();
 }
 
 function createId() {
@@ -299,6 +288,7 @@ function normalizeExecutionOutputs(outputs, { provider = null, model = null } = 
 }
 
 export function createGenerationRecord({
+  provider = 'openai',
   prompt = '',
   outputCount = 1,
   selectedReferenceIds = [],
@@ -310,6 +300,7 @@ export function createGenerationRecord({
 
   return {
     id: generationId,
+    provider,
     createdAt: timestamp,
     updatedAt: timestamp,
     prompt: typeof prompt === 'string' ? prompt : '',
@@ -317,7 +308,12 @@ export function createGenerationRecord({
     selectedReferenceIds: Array.isArray(selectedReferenceIds)
       ? selectedReferenceIds.filter((referenceId) => typeof referenceId === 'string')
       : [],
-    compositionSnapshot: cloneSerializable(compositionState, createEmptyCompositionState()),
+    // Undo stacks belong to the editor, not to each request or its history.
+    compositionSnapshot: {
+      width: compositionState?.width ?? LOGICAL_CANVAS_WIDTH,
+      height: compositionState?.height ?? LOGICAL_CANVAS_HEIGHT,
+      persistedState: { strokes: cloneSerializable(compositionState?.persistedState?.strokes, []) },
+    },
     referenceSnapshots: Array.isArray(selectedReferences)
       ? selectedReferences.map((reference) => ({
           id: typeof reference?.id === 'string' ? reference.id : '',
@@ -328,7 +324,9 @@ export function createGenerationRecord({
           aiInstructions: typeof reference?.aiInstructions === 'string' ? reference.aiInstructions : '',
           originalImageDataUrl: toSerializableImageDataUrl(reference),
           annotatedImageDataUrl:
-            typeof reference?.annotatedImage === 'string' ? reference.annotatedImage : '',
+            reference.annotations?.some((annotation) => annotation.instruction?.trim())
+              ? reference.annotatedImage ?? ''
+              : '',
           annotations: cloneSerializable(reference?.annotations, []),
         }))
       : [],
@@ -444,7 +442,7 @@ function App() {
   const [references, setReferences] = useState([]);
   const [selectedReferenceIds, setSelectedReferenceIds] = useState([]);
   const [selectedReferenceId, setSelectedReferenceId] = useState(null);
-  const [generations, setGenerations] = useState([]);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [isCompositionCollapsed, setIsCompositionCollapsed] = useState(false);
   const [compositionState, setCompositionState] = useState(() => createEmptyCompositionState());
   const [activeAnnotationReferenceId, setActiveAnnotationReferenceId] = useState(null);
@@ -476,10 +474,33 @@ function App() {
   const [generationPrompt, setGenerationPrompt] = useState('');
   const [generationOutputCount, setGenerationOutputCount] = useState(GENERATION_OUTPUT_OPTIONS[0]);
 
+  const [providerChoice, setProviderChoice] = useState(null);
+  const [configuredProviders, setConfiguredProviders] = useState(null);
+  const provider = providerChoice ?? configuredProviders?.[0] ?? 'openai';
+  const providerInfo = IMAGE_PROVIDERS[provider];
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/health', { signal: controller.signal, cache: 'no-store' })
+      .then((response) => response.ok ? response.json() : null)
+      .then((health) => {
+        if (!controller.signal.aborted && Array.isArray(health?.providers)) {
+          setConfiguredProviders(health.providers.filter(isImageProvider));
+        }
+      })
+      .catch(() => {
+        // Keep the editor usable offline. Generate reports connection errors.
+      });
+    return () => controller.abort();
+  }, []);
+
   const currentProject = useMemo(
     () => projects.find((project) => project.id === currentProjectId) ?? null,
     [currentProjectId, projects]
   );
+
+  const generations = currentProject?.generations ?? [];
+  const isGenerating = generations.some((item) => item.status === 'generating');
 
   const selectedFolder =
     folders.find((folder) => folder.id === selectedFolderId) ?? folders[0] ?? null;
@@ -521,7 +542,6 @@ function App() {
             setSelectedReferenceId(activeProject.selectedReferenceId ?? null);
             setSelectedReferenceIds(activeProject.selectedReferenceIds ?? []);
             setCompositionState(activeProject.composition ?? createEmptyCompositionState());
-            setGenerations(activeProject.generations ?? []);
             setIsReferenceFormOpen(false);
             setReferenceDraft(
               createReferenceDraft(activeProject.selectedFolderId ?? DEFAULT_FOLDER_TEMPLATES[0].id)
@@ -782,7 +802,6 @@ function App() {
     setSelectedReferenceId(projectToLoad.selectedReferenceId ?? null);
     setSelectedReferenceIds(projectToLoad.selectedReferenceIds ?? []);
     setCompositionState(projectToLoad.composition ?? createEmptyCompositionState());
-    setGenerations(projectToLoad.generations ?? []);
     setIsReferenceFormOpen(false);
     setReferenceDraft(
       createReferenceDraft(projectToLoad.selectedFolderId ?? DEFAULT_FOLDER_TEMPLATES[0].id)
@@ -816,7 +835,6 @@ function App() {
               selectedReferenceId,
               selectedReferenceIds,
               composition: compositionState,
-              generations,
               updatedAt: new Date().toISOString(),
             }
           : project
@@ -827,7 +845,6 @@ function App() {
     currentProjectId,
     folders,
     references,
-    generations,
     selectedFolderId,
     selectedReferenceId,
     selectedReferenceIds,
@@ -851,6 +868,7 @@ function App() {
     let isCancelled = false;
 
     saveProjectManagerState({ projects, currentProjectId }).then((saved) => {
+      if (!isCancelled) setSaveFailed(!saved);
       if (!isCancelled && saved) {
         lastPersistedProjectSnapshotRef.current = nextSnapshot;
       }
@@ -1001,82 +1019,95 @@ function App() {
     setSelectedReferenceIds([]);
   }, []);
 
+  // Each request closes over its originating project, even while the dashboard
+  // or another editor is open. The editor sync effect never copies history back.
+  const updateGenerations = useCallback((update) => {
+    const updatedAt = new Date().toISOString();
+    setProjects((current) => current.map((project) =>
+      project.id === currentProjectId
+        ? { ...project, generations: update(project.generations), updatedAt }
+        : project
+    ));
+  }, [currentProjectId]);
+
   const createGenerationFromCurrentContext = useCallback(
     ({ prompt = '', outputCount = 1 } = {}) => {
-      const nextGeneration = createGenerationRecord({
+      const record = createGenerationRecord({
+        provider,
         prompt,
         outputCount,
         selectedReferenceIds,
         selectedReferences: selectedReferencesForGeneration,
         compositionState,
       });
-
-      setGenerations((currentGenerations) => [...currentGenerations, nextGeneration]);
-      return nextGeneration;
+      updateGenerations((items) => [...items, record]);
+      return record;
     },
-    [compositionState, selectedReferenceIds, selectedReferencesForGeneration]
+    [compositionState, selectedReferenceIds, selectedReferencesForGeneration, updateGenerations, provider]
   );
 
-  const handleGenerateFromWorkspace = useCallback(async () => {
-    const nextGeneration = createGenerationFromCurrentContext({
+  const runGeneration = async (record) => {
+    const { id, prompt, outputCount, selectedReferenceIds, referenceSnapshots, compositionSnapshot } = record;
+    updateGenerations((items) => items.map((item) =>
+      item.id === id ? { ...item, status: 'generating' } : item
+    ));
+    const result = await executeGeneration({
+      generationId: id,
+      generation: { id, provider: record.provider, prompt, outputCount, selectedReferenceIds, referenceSnapshots, compositionSnapshot },
+    });
+    const outputs = normalizeExecutionOutputs(result.outputs, result)
+      .filter((output) => output.status === 'completed' && isDisplayableImage(output.imageDataUrl));
+    const completed = result.success && outputs.length > 0;
+    const updatedAt = new Date().toISOString();
+    updateGenerations((items) => items.map((item) =>
+      item.id === id ? {
+        ...item,
+        status: completed ? 'completed' : 'failed',
+        model: result.model ?? null,
+        errorCode: completed ? null : result.code || 'PROVIDER_INVALID_RESPONSE',
+        outputs,
+        updatedAt,
+      } : item
+    ));
+  };
+
+  const handleGenerateFromWorkspace = () => {
+    if (isGenerating) return;
+    return runGeneration(createGenerationFromCurrentContext({
       prompt: generationPrompt,
       outputCount: generationOutputCount,
+    }));
+  };
+
+  const regenerate = (previous) => {
+    if (isGenerating) return;
+    const createdAt = new Date().toISOString();
+    const record = {
+      ...previous,
+      model: null,
+      id: `generation-${createId()}`,
+      createdAt,
+      updatedAt: createdAt,
+      status: 'pending',
+      errorCode: null,
+      outputs: [],
+    };
+    updateGenerations((items) => [...items, record]);
+    return runGeneration(record);
+  };
+
+  const useOutputAsReference = (image, name) => {
+    const folderId = folders.find((folder) => folder.id === UNFILED_FOLDER_ID)?.id ?? selectedFolderId;
+    const reference = createReference({
+      id: createId(), folderId, name, image, preview: image.src, annotatedImage: image.src,
     });
-
-    setGenerations((currentGenerations) =>
-      currentGenerations.map((generation) =>
-        generation.id === nextGeneration.id
-          ? {
-              ...generation,
-              status: 'generating',
-              updatedAt: new Date().toISOString(),
-            }
-          : generation
-      )
-    );
-
-    const executionResponse = await executeGeneration({
-      generationId: nextGeneration.id,
-      generation: {
-        id: nextGeneration.id,
-        prompt: nextGeneration.prompt,
-        outputCount: nextGeneration.outputCount,
-        selectedReferenceIds: nextGeneration.selectedReferenceIds,
-        referenceSnapshots: nextGeneration.referenceSnapshots,
-        compositionSnapshot: nextGeneration.compositionSnapshot,
-      },
-    });
-
-    setGenerations((currentGenerations) =>
-      currentGenerations.map((generation) => {
-        if (generation.id !== nextGeneration.id) {
-          return generation;
-        }
-
-        if (!executionResponse.success) {
-          return {
-            ...generation,
-            status: 'failed',
-            outputs: normalizeExecutionOutputs(executionResponse.outputs, {
-              provider: executionResponse.provider,
-              model: executionResponse.model,
-            }),
-            updatedAt: new Date().toISOString(),
-          };
-        }
-
-        return {
-          ...generation,
-          status: 'completed',
-          outputs: normalizeExecutionOutputs(executionResponse.outputs, {
-            provider: executionResponse.provider,
-            model: executionResponse.model,
-          }),
-          updatedAt: new Date().toISOString(),
-        };
-      })
-    );
-  }, [createGenerationFromCurrentContext, generationOutputCount, generationPrompt]);
+    setReferences((items) => [...items, reference]);
+    setSelectedFolderId(folderId);
+    setSelectedReferenceId(reference.id);
+    setSelectedReferenceIds((ids) => [...ids, reference.id]);
+    setIsReferenceFormOpen(false);
+    setActiveWorkspace(WORKSPACE_REFERENCES);
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined' || import.meta.env.MODE !== 'test') {
@@ -1722,6 +1753,11 @@ function App() {
               Projects
             </button>
           </section>
+          {saveFailed && (
+            <p className="save-warning" role="alert">
+              Local save failed. Download your images before leaving and check browser storage.
+            </p>
+          )}
           {activeWorkspace === WORKSPACE_REFERENCES ? (
           <section id="references-workspace" className="reference-panel" aria-label="Reference library workspace">
             <div className="reference-panel-header">
@@ -2427,10 +2463,8 @@ function App() {
               </div>
               <div className="generation-layout">
                 <article className="generation-composition-panel" aria-label="Generation composition context">
-                  <h3 className="folder-heading">Composition / Preview</h3>
-                  <p className="reference-panel-note">
-                    Using current composition state from canvas.
-                  </p>
+                  <h3 className="folder-heading">Composition</h3>
+                  <CompositionPreview composition={compositionState} />
                   <dl className="generation-composition-metrics">
                     <div>
                       <dt>Size</dt>
@@ -2443,6 +2477,25 @@ function App() {
                   </dl>
                 </article>
                 <article className="generation-settings-panel" aria-label="Generation settings">
+                  <label className="reference-card-label" htmlFor="image-provider">
+                    Image provider
+                  </label>
+                  <select
+                    id="image-provider"
+                    className="reference-name-input"
+                    value={provider}
+                    aria-describedby="provider-status"
+                    onChange={(event) => setProviderChoice(event.target.value)}
+                  >
+                    {Object.entries(IMAGE_PROVIDERS).map(([id, info]) => (
+                      <option key={id} value={id}>{info.label} · {info.model}</option>
+                    ))}
+                  </select>
+                  <p id="provider-status" className="generation-history-meta" aria-live="polite">
+                    {configuredProviders && !configuredProviders.includes(provider)
+                      ? `Set ${providerInfo.keyName} on the server and restart the API, or choose another provider.`
+                      : `Generate sends your inputs to ${providerInfo.label}. API charges may apply.`}
+                  </p>
                   <label className="reference-card-label" htmlFor="generation-prompt">
                     Prompt
                   </label>
@@ -2499,41 +2552,26 @@ function App() {
                     type="button"
                     className="tool-button generation-generate-button"
                     onClick={handleGenerateFromWorkspace}
+                    disabled={isGenerating}
                   >
-                    Generate
+                    {isGenerating ? 'Generating…' : 'Generate'}
                   </button>
                 </article>
               </div>
-              <div className="generation-history" aria-label="Generation history">
-                <h3 className="panel-title">Generation History</h3>
-                {generations.length === 0 ? (
-                  <div className="reference-placeholder-card">
-                    <p className="reference-placeholder">No generations yet.</p>
-                  </div>
-                ) : (
-                  <div className="generation-history-list">
-                    {[...generations].reverse().map((generation) => (
-                      <article key={generation.id} className="generation-history-card">
-                        <p className="generation-history-prompt">{generation.prompt || 'No prompt provided'}</p>
-                        <p className="generation-history-meta">
-                          {generation.outputCount} outputs requested - {generation.status === 'pending' ? 'Pending' : generation.status}
-                        </p>
-                        <p className="generation-history-meta">
-                          Created {formatGenerationTimestamp(generation.createdAt)}
-                        </p>
-                      </article>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <GenerationGallery
+                generations={generations}
+                busy={isGenerating}
+                onRegenerate={regenerate}
+                onUseReference={useOutputAsReference}
+              />
             </section>
           ) : null}
-          <pre data-testid="generation-request-json" hidden>
-            {JSON.stringify(generationRequest)}
-          </pre>
-          <pre data-testid="project-generations-json" hidden>
-            {JSON.stringify(generations)}
-          </pre>
+          {import.meta.env.MODE === 'test' && (
+            <>
+              <pre data-testid="generation-request-json" hidden>{JSON.stringify(generationRequest)}</pre>
+              <pre data-testid="project-generations-json" hidden>{JSON.stringify(generations)}</pre>
+            </>
+          )}
         </div>
       </main>
     </div>

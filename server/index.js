@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { handleGenerationExecuteRoute } from './routes/generations.js';
-import { getConfiguredProviderName } from './providers/providerRegistry.js';
+import { getConfiguredProviderNames } from './providers/providerRegistry.js';
 
 const DEFAULT_PORT = 8787;
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -60,10 +60,13 @@ export function createApiServer() {
       const url = new URL(request.url ?? '/', `http://${host}`);
 
       if (request.method === 'GET' && (url.pathname === '/health' || url.pathname === '/api/health')) {
+        const providers = getConfiguredProviderNames();
         sendJson(response, 200, {
           ok: true,
           service: 'generation-api',
-          providerConfigured: Boolean(getConfiguredProviderName()),
+          providerConfigured: providers.length > 0,
+          providers,
+          defaultProvider: providers[0] ?? 'openai',
         });
         return;
       }

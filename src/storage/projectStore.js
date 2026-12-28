@@ -1,3 +1,4 @@
+import { isImageProvider } from '../../shared/imageProviders';
 const STORAGE_DB_NAME = 'codespaces-react-projects';
 const STORAGE_DB_VERSION = 1;
 const STORAGE_STORE_NAME = 'state';
@@ -227,6 +228,8 @@ function sanitizeGenerationRecord(generation) {
     return null;
   }
 
+  // Unlabelled history predates OpenAI. Keep those retries on Gemini.
+  const provider = generation.provider ?? generation.outputs?.[0]?.provider;
   const compositionSnapshot = sanitizeCompositionState(generation.compositionSnapshot) ?? {
     width: 1920,
     height: 1080,
@@ -241,6 +244,8 @@ function sanitizeGenerationRecord(generation) {
 
   return {
     id: generation.id,
+    provider: isImageProvider(provider) ? provider : 'gemini',
+    model: toStringValue(generation.model ?? generation.outputs?.[0]?.model, ''),
     createdAt: toStringValue(generation.createdAt, new Date().toISOString()),
     updatedAt: toStringValue(generation.updatedAt, new Date().toISOString()),
     prompt: toStringValue(generation.prompt, ''),
@@ -253,6 +258,7 @@ function sanitizeGenerationRecord(generation) {
       ? generation.referenceSnapshots.map(sanitizeGenerationReferenceSnapshot).filter(Boolean)
       : [],
     status: sanitizeGenerationStatus(toStringValue(generation.status, 'pending')),
+    errorCode: toStringValue(generation.errorCode, '') || null,
     outputs: Array.isArray(generation.outputs)
       ? generation.outputs.map(sanitizeGenerationOutput).filter(Boolean)
       : [],
@@ -449,6 +455,14 @@ async function hydrateProject(project) {
     ? project.generations.map(sanitizeGenerationRecord).filter(Boolean)
     : [];
 
+  // Requests run in this tab only. Never automatically repeat a paid call.
+  for (const generation of generations) {
+    if (generation.status === 'generating' || generation.status === 'pending') {
+      generation.status = 'failed';
+      generation.errorCode = 'INTERRUPTED';
+    }
+  }
+
   return {
     id: project.id,
     name: project.name,
@@ -538,7 +552,7 @@ function readFromDatabase(database) {
       reject(request.error ?? new Error('Unable to read project store state.'));
     };
 
-    transaction.onerror = () => {
+    transaction.onabort = transaction.onerror = () => {
       reject(transaction.error ?? new Error('Unable to complete project store read.'));
     };
   });
@@ -554,7 +568,7 @@ function writeToDatabase(database, value) {
       resolve(true);
     };
 
-    transaction.onerror = () => {
+    transaction.onabort = transaction.onerror = () => {
       reject(transaction.error ?? new Error('Unable to write project store state.'));
     };
   });

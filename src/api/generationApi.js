@@ -57,7 +57,7 @@ export async function executeGeneration({ generationId, generation }) {
       return {
         ...normalized,
         success: false,
-        code: normalized.code || `HTTP_${response.status}`,
+        code: response.status === 413 ? 'PAYLOAD_TOO_LARGE' : normalized.code || `HTTP_${response.status}`,
         error: normalized.error || `Generation API request failed with status ${response.status}.`,
       };
     }

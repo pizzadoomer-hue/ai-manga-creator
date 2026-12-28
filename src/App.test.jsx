@@ -23,6 +23,7 @@ let drawImageCallCount = 0;
 
 beforeEach(() => {
   drawImageCallCount = 0;
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
 
   HTMLCanvasElement.prototype.getContext = function getContext() {
     return {
@@ -1676,4 +1677,165 @@ test('existing reference functionality continues to work inside a project', () =
   fireEvent.pointerUp(annotationCanvas, { pointerId: 1, clientX: 60, clientY: 60, button: 0 });
 
   expect(screen.getByLabelText(/^instruction$/i)).toBeDefined();
+});
+
+const sampleResult = {
+  success: true,
+  provider: 'openai',
+  outputs: [{ id: 'output-one', status: 'completed', imageDataUrl: 'data:image/png;base64,YWJj' }],
+};
+
+function generate(prompt = 'Crystal cave') {
+  fireEvent.change(screen.getByLabelText(/^prompt$/i), { target: { value: prompt } });
+  fireEvent.click(screen.getByRole('button', { name: /^generate$/i }));
+}
+
+test('displays saved results after reload, downloads originals and reuses an image as a reference', async () => {
+  const { unmount } = renderEditor();
+  mockExecuteResponse(sampleResult);
+  openGenerationWorkspace();
+  generate();
+  const link = await screen.findByRole('link', { name: 'Download' });
+  expect(link.getAttribute('href')).toBe(sampleResult.outputs[0].imageDataUrl);
+  expect(link.getAttribute('download')).toMatch(/-1\.png$/);
+  await waitFor(async () => {
+    expect((await loadProjectManagerState()).projects[0].generations[0].status).toBe('completed');
+  });
+  unmount();
+  render(<App />);
+  await screen.findByText('Test Project');
+  openGenerationWorkspace();
+  expect(screen.getByRole('img').getAttribute('src')).toBe(sampleResult.outputs[0].imageDataUrl);
+  fireEvent.click(screen.getByRole('button', { name: 'Use as reference' }));
+  expect(screen.getByRole('checkbox', { name: /use generation 1 · image 1 in generation/i }).checked).toBe(true);
+  const next = await createGenerationFromCurrentContext({ prompt: "Next panel" });
+  expect(next.referenceSnapshots[0].originalImageDataUrl).toBe(sampleResult.outputs[0].imageDataUrl);
+});
+
+test('regeneration replays original inputs with a new id and keeps both results', async () => {
+  const { container } = renderEditor();
+  const fetchMock = mockExecuteResponse(sampleResult);
+  createBlankReference({ name: 'Sid' });
+  toggleUseInGeneration('Sid');
+  drawCompositionStroke(container, { x: 5, y: 8 }, { x: 50, y: 80 });
+  openGenerationWorkspace();
+  generate();
+  await screen.findByRole('button', { name: 'Regenerate' });
+  fireEvent.click(screen.getByRole('tab', { name: 'References' }));
+  toggleUseInGeneration('Sid');
+  drawCompositionStroke(container, { x: 15, y: 18 }, { x: 30, y: 60 });
+  openGenerationWorkspace();
+  fireEvent.change(screen.getByLabelText(/^prompt$/i), { target: { value: 'New prompt' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+  await waitFor(() => expect(screen.getAllByRole('link', { name: 'Download' })).toHaveLength(2));
+  const [first, second] = fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body).generation);
+  expect(first.id).not.toBe(second.id);
+  expect(second).toEqual({ ...first, id: second.id });
+  expect(screen.getByDisplayValue('New prompt')).toBeDefined();
+});
+
+test('responses belong to their originating projects even when they finish out of order', async () => {
+  renderEditor('First project');
+  let resolveFirst;
+  const fetchMock = mockExecuteResponse({ success: false, code: 'PROVIDER_RATE_LIMITED' });
+  fetchMock.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
+  openGenerationWorkspace();
+  generate();
+  expect(screen.getByRole('button', { name: 'Generating…' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  createProjectFromDashboard('Second project');
+  openGenerationWorkspace();
+  generate('Second prompt');
+  await screen.findByText(/rate or quota limit/i);
+  await act(async () => resolveFirst({ ok: true, json: async () => sampleResult }));
+  expect(getProjectGenerations().map((entry) => entry.status)).toEqual(['failed']);
+  fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  openProjectFromDashboard('First project');
+  openGenerationWorkspace();
+  expect(screen.getByRole('link', { name: 'Download' })).toBeDefined();
+  await waitFor(async () => {
+    const { projects } = await loadProjectManagerState();
+    expect(projects.map((project) => project.generations[0].status)).toEqual(['completed', 'failed']);
+    expect(projects[1].generations[0].errorCode).toBe('PROVIDER_RATE_LIMITED');
+  });
+});
+
+test('interrupted jobs are recoverable after reload without another automatic call', async () => {
+  const { unmount } = renderEditor();
+  const fetchMock = vi.fn(() => new Promise(() => {}));
+  vi.stubGlobal('fetch', fetchMock);
+  openGenerationWorkspace();
+  generate();
+  await waitFor(async () => {
+    expect((await __getRawProjectManagerStateForTesting()).projects[0].generations[0].status).toBe('generating');
+  });
+  unmount();
+  render(<App />);
+  await screen.findByText('Test Project');
+  openGenerationWorkspace();
+  expect(screen.getByText(/request was interrupted/i)).toBeDefined();
+  expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/execute'))).toHaveLength(1);
+  mockExecuteResponse(sampleResult);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByRole('link', { name: 'Download' });
+  expect(getProjectGenerations().map((entry) => entry.status)).toEqual(['failed', 'completed']);
+});
+
+test('empty or invalid success responses are actionable failures', async () => {
+  renderEditor();
+  mockExecuteResponse({ success: true, outputs: [{ imageDataUrl: 'https://example.invalid/foo' }] });
+  openGenerationWorkspace();
+  generate();
+  await screen.findByText(/no usable image/i);
+  expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
+});
+
+test('OpenAI is primary and history replays the chosen provider after switching and reloading', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: true, json: async () => ({ providers: ['openai', 'gemini'] }),
+  }));
+  const { unmount } = renderEditor();
+  openGenerationWorkspace();
+  const select = screen.getByLabelText('Image provider');
+  expect(select.value).toBe('openai');
+  const fetchMock = mockExecuteResponse({ ...sampleResult, provider: 'gemini', model: 'gemini-3.1-flash-image' });
+  fireEvent.change(select, { target: { value: 'gemini' } });
+  generate();
+  await screen.findByRole('link', { name: 'Download' });
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body).generation.provider).toBe('gemini');
+  await waitFor(async () => {
+    const { projects } = await loadProjectManagerState();
+    expect(projects[0].generations[0]).toMatchObject({ provider: 'gemini', model: 'gemini-3.1-flash-image' });
+  });
+  unmount();
+  render(<App />);
+  await screen.findByText('Test Project');
+  openGenerationWorkspace();
+  expect(screen.getByLabelText('Image provider').value).toBe('openai');
+  fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+  await waitFor(() => expect(getProjectGenerations()[1].status).toBe('completed'));
+  expect(JSON.parse(fetchMock.mock.calls.at(-1)[1].body).generation.provider).toBe('gemini');
+});
+
+test('a Gemini-only server preselects Gemini and reports the missing OpenAI key when selected', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: true, json: async () => ({ providers: ['gemini'] }),
+  }));
+  renderEditor();
+  openGenerationWorkspace();
+  const select = screen.getByLabelText('Image provider');
+  await waitFor(() => expect(select.value).toBe('gemini'));
+  fireEvent.change(select, { target: { value: 'openai' } });
+  expect(screen.getByText(/Set OPENAI_API_KEY/)).toBeDefined();
+});
+
+test('old unlabelled generation records retain Gemini for retries', async () => {
+  const { unmount } = renderEditor();
+  await createGenerationFromCurrentContext({ prompt: 'Old drawing' });
+  await waitFor(async () => expect((await loadProjectManagerState()).projects[0].generations).toHaveLength(1));
+  unmount();
+  const state = await __getRawProjectManagerStateForTesting();
+  delete state.projects[0].generations[0].provider;
+  await __setRawProjectManagerStateForTesting(state);
+  expect((await loadProjectManagerState()).projects[0].generations[0].provider).toBe('gemini');
 });
