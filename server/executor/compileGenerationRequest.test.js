@@ -1,3 +1,4 @@
+import { PNG } from 'pngjs';
 import { describe, expect, test } from 'vitest';
 import { compileGenerationRequest } from './compileGenerationRequest.js';
 import { executeGenerationRequest } from './generationExecutor.js';
@@ -58,9 +59,9 @@ function createSampleGeneration() {
             color: '#000000',
             brushSize: 4,
             points: [
-              { x: 5, y: 5 },
-              { x: 30, y: 20 },
-              { x: 50, y: 30 },
+              { x: 0.1, y: 0.1 },
+              { x: 0.5, y: 0.5 },
+              { x: 0.75, y: 0.5 },
             ],
           },
         ],
@@ -71,31 +72,6 @@ function createSampleGeneration() {
       },
     },
   };
-}
-
-function countNonWhiteBmpPixels(dataUrl) {
-  const base64 = dataUrl.split(',')[1] ?? '';
-  const buffer = Buffer.from(base64, 'base64');
-  const pixelOffset = buffer.readUInt32LE(10);
-  const width = buffer.readInt32LE(18);
-  const height = buffer.readInt32LE(22);
-  const rowStride = Math.ceil((width * 3) / 4) * 4;
-
-  let nonWhite = 0;
-  for (let row = 0; row < height; row += 1) {
-    const rowStart = pixelOffset + (row * rowStride);
-    for (let col = 0; col < width; col += 1) {
-      const pixelIndex = rowStart + (col * 3);
-      const b = buffer[pixelIndex];
-      const g = buffer[pixelIndex + 1];
-      const r = buffer[pixelIndex + 2];
-      if (!(r === 255 && g === 255 && b === 255)) {
-        nonWhite += 1;
-      }
-    }
-  }
-
-  return nonWhite;
 }
 
 describe('compileGenerationRequest', () => {
@@ -147,11 +123,31 @@ describe('compileGenerationRequest', () => {
     expect(providerRequest.composition.sketch.width).toBe(64);
     expect(providerRequest.composition.sketch.height).toBe(48);
     expect(providerRequest.composition.sketch.hasStrokes).toBe(true);
-    expect(providerRequest.composition.sketch.imageDataUrl.startsWith('data:image/bmp;base64,'))
+    expect(providerRequest.composition.sketch.imageDataUrl.startsWith('data:image/png;base64,'))
       .toBe(true);
 
-    const nonWhitePixels = countNonWhiteBmpPixels(providerRequest.composition.sketch.imageDataUrl);
-    expect(nonWhitePixels).toBeGreaterThan(0);
+    const png = PNG.sync.read(Buffer.from(providerRequest.composition.sketch.imageDataUrl.split(',')[1], 'base64'));
+    expect([png.width, png.height]).toEqual([64, 48]);
+    const pixel = (x, y) => [...png.data.subarray(4 * (y * png.width + x), 4 * (y * png.width + x) + 3)];
+    expect(pixel(0, 0)).toEqual([255, 255, 255]);
+    expect(pixel(40, 24)).toEqual([0, 0, 0]);
+  });
+
+  test('preserves colour and erasing in the rendered sketch', () => {
+    const generation = createSampleGeneration();
+    generation.compositionSnapshot.persistedState.strokes.push(
+      { color: '#f00', brushSize: 5, points: [{ x: 0.5, y: 0.5 }] },
+      { type: 'erase', brushSize: 1, points: [{ x: 0.5, y: 0.5 }] }
+    );
+    const { composition } = compileGenerationRequest({ generationId: generation.id, generation });
+    const png = PNG.sync.read(Buffer.from(composition.sketch.imageDataUrl.split(',')[1], 'base64'));
+    const offset = (24 * 64 + 32) * 4;
+    expect([...png.data.subarray(offset, offset + 8)]).toEqual([255, 255, 255, 255, 255, 0, 0, 255]);
+  });
+
+  test('compresses the default blank composition to less than 50 KB', () => {
+    const { composition } = compileGenerationRequest({ generationId: 'blank', generation: {} });
+    expect(composition.sketch.imageDataUrl.length).toBeLessThan(50000);
   });
 
   test('provider-neutral request remains serializable and excludes runtime objects', () => {

@@ -253,6 +253,7 @@ function sanitizeGenerationRecord(generation) {
       ? generation.referenceSnapshots.map(sanitizeGenerationReferenceSnapshot).filter(Boolean)
       : [],
     status: sanitizeGenerationStatus(toStringValue(generation.status, 'pending')),
+    errorCode: toStringValue(generation.errorCode, '') || null,
     outputs: Array.isArray(generation.outputs)
       ? generation.outputs.map(sanitizeGenerationOutput).filter(Boolean)
       : [],
@@ -449,6 +450,14 @@ async function hydrateProject(project) {
     ? project.generations.map(sanitizeGenerationRecord).filter(Boolean)
     : [];
 
+  // Requests run in this tab only. Never automatically repeat a paid call.
+  for (const generation of generations) {
+    if (generation.status === 'generating' || generation.status === 'pending') {
+      generation.status = 'failed';
+      generation.errorCode = 'INTERRUPTED';
+    }
+  }
+
   return {
     id: project.id,
     name: project.name,
@@ -538,7 +547,7 @@ function readFromDatabase(database) {
       reject(request.error ?? new Error('Unable to read project store state.'));
     };
 
-    transaction.onerror = () => {
+    transaction.onabort = transaction.onerror = () => {
       reject(transaction.error ?? new Error('Unable to complete project store read.'));
     };
   });
@@ -554,7 +563,7 @@ function writeToDatabase(database, value) {
       resolve(true);
     };
 
-    transaction.onerror = () => {
+    transaction.onabort = transaction.onerror = () => {
       reject(transaction.error ?? new Error('Unable to write project store state.'));
     };
   });

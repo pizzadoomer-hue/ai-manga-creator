@@ -1,3 +1,5 @@
+import { PNG } from 'pngjs';
+
 const DEFAULT_WIDTH = 1920;
 const DEFAULT_HEIGHT = 1080;
 const DEFAULT_BRUSH_SIZE = 4;
@@ -72,7 +74,7 @@ function drawDisc(rgb, width, height, centerX, centerY, radius, color) {
 function drawSegment(rgb, width, height, fromPoint, toPoint, brushSize, color) {
   const dx = toPoint.x - fromPoint.x;
   const dy = toPoint.y - fromPoint.y;
-  const steps = Math.max(Math.abs(dx), Math.abs(dy), 1);
+  const steps = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy), 1));
   const radius = Math.max(0.5, brushSize / 2);
 
   for (let step = 0; step <= steps; step += 1) {
@@ -89,51 +91,15 @@ function createWhiteRgbBuffer(width, height) {
   return rgb;
 }
 
-function encodeBmpDataUrl(width, height, rgb) {
-  const rowStride = width * 3;
-  const paddedRowStride = Math.ceil(rowStride / 4) * 4;
-  const pixelArraySize = paddedRowStride * height;
-  const headerSize = 14 + 40;
-  const fileSize = headerSize + pixelArraySize;
-  const buffer = Buffer.alloc(fileSize);
-
-  buffer.write('BM', 0, 2, 'ascii');
-  buffer.writeUInt32LE(fileSize, 2);
-  buffer.writeUInt32LE(headerSize, 10);
-
-  buffer.writeUInt32LE(40, 14);
-  buffer.writeInt32LE(width, 18);
-  buffer.writeInt32LE(height, 22);
-  buffer.writeUInt16LE(1, 26);
-  buffer.writeUInt16LE(24, 28);
-  buffer.writeUInt32LE(0, 30);
-  buffer.writeUInt32LE(pixelArraySize, 34);
-
-  let offset = headerSize;
-  for (let y = height - 1; y >= 0; y -= 1) {
-    const rowStart = y * width * 3;
-    for (let x = 0; x < width; x += 1) {
-      const sourceIndex = rowStart + (x * 3);
-      const r = rgb[sourceIndex];
-      const g = rgb[sourceIndex + 1];
-      const b = rgb[sourceIndex + 2];
-
-      buffer[offset] = b;
-      buffer[offset + 1] = g;
-      buffer[offset + 2] = r;
-      offset += 3;
-    }
-
-    while ((offset - headerSize) % paddedRowStride !== 0) {
-      buffer[offset] = 0;
-      offset += 1;
-    }
-  }
-
-  return `data:image/bmp;base64,${buffer.toString('base64')}`;
+function encodePngDataUrl(width, height, rgb) {
+  const png = PNG.sync.write(
+    { width, height, data: Buffer.from(rgb.buffer) },
+    { colorType: 2, inputColorType: 2, inputHasAlpha: false, filterType: 0 }
+  );
+  return `data:image/png;base64,${png.toString('base64')}`;
 }
 
-function normalizeStrokePoints(points) {
+function normalizeStrokePoints(points, width, height) {
   if (!Array.isArray(points)) {
     return [];
   }
@@ -145,14 +111,15 @@ function normalizeStrokePoints(points) {
       }
 
       return {
-        x: toFiniteNumber(point.x, 0),
-        y: toFiniteNumber(point.y, 0),
+        // DrawingCanvas stores positions as fractions of the logical canvas.
+        x: clamp(Math.round(toFiniteNumber(point.x, 0) * width), 0, width - 1),
+        y: clamp(Math.round(toFiniteNumber(point.y, 0) * height), 0, height - 1),
       };
     })
     .filter(Boolean);
 }
 
-function normalizeCompositionStrokes(compositionSnapshot) {
+function normalizeCompositionStrokes(compositionSnapshot, width, height) {
   const strokes = compositionSnapshot?.persistedState?.strokes;
   if (!Array.isArray(strokes)) {
     return [];
@@ -168,7 +135,7 @@ function normalizeCompositionStrokes(compositionSnapshot) {
         type: typeof stroke.type === 'string' ? stroke.type : 'draw',
         color: typeof stroke.color === 'string' ? stroke.color : '#000000',
         brushSize: clamp(toFiniteNumber(stroke.brushSize, DEFAULT_BRUSH_SIZE), 1, 96),
-        points: normalizeStrokePoints(stroke.points),
+        points: normalizeStrokePoints(stroke.points, width, height),
       };
     })
     .filter(Boolean);
@@ -177,7 +144,7 @@ function normalizeCompositionStrokes(compositionSnapshot) {
 export function rasterizeCompositionSnapshotToDataUrl(compositionSnapshot) {
   const width = clamp(Math.round(toFiniteNumber(compositionSnapshot?.width, DEFAULT_WIDTH)), 1, 4096);
   const height = clamp(Math.round(toFiniteNumber(compositionSnapshot?.height, DEFAULT_HEIGHT)), 1, 4096);
-  const strokes = normalizeCompositionStrokes(compositionSnapshot);
+  const strokes = normalizeCompositionStrokes(compositionSnapshot, width, height);
   const rgb = createWhiteRgbBuffer(width, height);
 
   strokes.forEach((stroke) => {
@@ -205,7 +172,7 @@ export function rasterizeCompositionSnapshotToDataUrl(compositionSnapshot) {
     width,
     height,
     hasStrokes: strokes.length > 0,
-    imageDataUrl: encodeBmpDataUrl(width, height, rgb),
-    mimeType: 'image/bmp',
+    imageDataUrl: encodePngDataUrl(width, height, rgb),
+    mimeType: 'image/png',
   };
 }

@@ -1677,3 +1677,114 @@ test('existing reference functionality continues to work inside a project', () =
 
   expect(screen.getByLabelText(/^instruction$/i)).toBeDefined();
 });
+
+const sampleResult = {
+  success: true,
+  provider: 'gemini',
+  outputs: [{ id: 'output-one', status: 'completed', imageDataUrl: 'data:image/png;base64,YWJj' }],
+};
+
+function generate(prompt = 'Crystal cave') {
+  fireEvent.change(screen.getByLabelText(/^prompt$/i), { target: { value: prompt } });
+  fireEvent.click(screen.getByRole('button', { name: /^generate$/i }));
+}
+
+test('displays saved results after reload, downloads originals and reuses an image as a reference', async () => {
+  const { unmount } = renderEditor();
+  mockExecuteResponse(sampleResult);
+  openGenerationWorkspace();
+  generate();
+  const link = await screen.findByRole('link', { name: 'Download' });
+  expect(link.getAttribute('href')).toBe(sampleResult.outputs[0].imageDataUrl);
+  expect(link.getAttribute('download')).toMatch(/-1\.png$/);
+  await waitFor(async () => {
+    expect((await loadProjectManagerState()).projects[0].generations[0].status).toBe('completed');
+  });
+  unmount();
+  render(<App />);
+  await screen.findByText('Test Project');
+  openGenerationWorkspace();
+  expect(screen.getByRole('img').getAttribute('src')).toBe(sampleResult.outputs[0].imageDataUrl);
+  fireEvent.click(screen.getByRole('button', { name: 'Use as reference' }));
+  expect(screen.getByRole('checkbox', { name: /use generation 1 · image 1 in generation/i }).checked).toBe(true);
+  const next = await createGenerationFromCurrentContext({ prompt: "Next panel" });
+  expect(next.referenceSnapshots[0].originalImageDataUrl).toBe(sampleResult.outputs[0].imageDataUrl);
+});
+
+test('regeneration replays original inputs with a new id and keeps both results', async () => {
+  const { container } = renderEditor();
+  const fetchMock = mockExecuteResponse(sampleResult);
+  createBlankReference({ name: 'Sid' });
+  toggleUseInGeneration('Sid');
+  drawCompositionStroke(container, { x: 5, y: 8 }, { x: 50, y: 80 });
+  openGenerationWorkspace();
+  generate();
+  await screen.findByRole('button', { name: 'Regenerate' });
+  fireEvent.click(screen.getByRole('tab', { name: 'References' }));
+  toggleUseInGeneration('Sid');
+  drawCompositionStroke(container, { x: 15, y: 18 }, { x: 30, y: 60 });
+  openGenerationWorkspace();
+  fireEvent.change(screen.getByLabelText(/^prompt$/i), { target: { value: 'New prompt' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+  await waitFor(() => expect(screen.getAllByRole('link', { name: 'Download' })).toHaveLength(2));
+  const [first, second] = fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body).generation);
+  expect(first.id).not.toBe(second.id);
+  expect(second).toEqual({ ...first, id: second.id });
+  expect(screen.getByDisplayValue('New prompt')).toBeDefined();
+});
+
+test('responses belong to their originating projects even when they finish out of order', async () => {
+  renderEditor('First project');
+  let resolveFirst;
+  const fetchMock = mockExecuteResponse({ success: false, code: 'PROVIDER_RATE_LIMITED' });
+  fetchMock.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
+  openGenerationWorkspace();
+  generate();
+  expect(screen.getByRole('button', { name: 'Generating…' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  createProjectFromDashboard('Second project');
+  openGenerationWorkspace();
+  generate('Second prompt');
+  await screen.findByText(/rate or quota limit/i);
+  await act(async () => resolveFirst({ ok: true, json: async () => sampleResult }));
+  expect(getProjectGenerations().map((entry) => entry.status)).toEqual(['failed']);
+  fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+  openProjectFromDashboard('First project');
+  openGenerationWorkspace();
+  expect(screen.getByRole('link', { name: 'Download' })).toBeDefined();
+  await waitFor(async () => {
+    const { projects } = await loadProjectManagerState();
+    expect(projects.map((project) => project.generations[0].status)).toEqual(['completed', 'failed']);
+    expect(projects[1].generations[0].errorCode).toBe('PROVIDER_RATE_LIMITED');
+  });
+});
+
+test('interrupted jobs are recoverable after reload without another automatic call', async () => {
+  const { unmount } = renderEditor();
+  const fetchMock = vi.fn(() => new Promise(() => {}));
+  vi.stubGlobal('fetch', fetchMock);
+  openGenerationWorkspace();
+  generate();
+  await waitFor(async () => {
+    expect((await __getRawProjectManagerStateForTesting()).projects[0].generations[0].status).toBe('generating');
+  });
+  unmount();
+  render(<App />);
+  await screen.findByText('Test Project');
+  openGenerationWorkspace();
+  expect(screen.getByText(/request was interrupted/i)).toBeDefined();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  mockExecuteResponse(sampleResult);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByRole('link', { name: 'Download' });
+  expect(getProjectGenerations().map((entry) => entry.status)).toEqual(['failed', 'completed']);
+});
+
+test('empty or invalid success responses are actionable failures', async () => {
+  renderEditor();
+  mockExecuteResponse({ success: true, outputs: [{ imageDataUrl: 'https://example.invalid/foo' }] });
+  openGenerationWorkspace();
+  generate();
+  await screen.findByText(/no usable image/i);
+  expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
+});
